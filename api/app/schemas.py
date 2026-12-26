@@ -1,9 +1,29 @@
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class Club(BaseModel):
     id: int
-    name: str
+    name: str = Field(examples=["IT-клуб"])
+
+
+class ClubCreate(BaseModel):
+    """Тело запроса на создание клуба и на переименование.
+
+    Пробелы по краям названия обрезаются до проверки длины, поэтому `"  IT  "`
+    сохранится как `"IT"`, а `" a "` — не пройдёт проверку (меньше 2 символов).
+    """
+
+    model_config = ConfigDict(
+        str_strip_whitespace=True,
+        json_schema_extra={"examples": [{"name": "Клуб робототехники"}]},
+    )
+
+    name: str = Field(
+        min_length=2,
+        max_length=100,
+        description="Название клуба. От 2 до 100 символов, пробелы по краям обрезаются.",
+        examples=["Клуб робототехники", "IT-клуб"],
+    )
 
 
 class Room(BaseModel):

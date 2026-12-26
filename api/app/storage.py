@@ -44,7 +44,27 @@ EVENTS = {
 }
 
 _event_ids = count(start=len(EVENTS) + 1)
+_club_ids = count(start=len(CLUBS) + 1)
 
 
 def next_event_id() -> int:
     return next(_event_ids)
+
+
+def next_club_id() -> int:
+    return next(_club_ids)
+
+
+def find_club_by_name(name: str, exclude_id: int | None = None) -> dict | None:
+    """Ищет клуб по названию без учёта регистра и лишних пробелов (BR-2)."""
+    needle = name.strip().casefold()
+    for club in CLUBS.values():
+        if club["id"] == exclude_id:
+            continue
+        if club["name"].strip().casefold() == needle:
+            return club
+    return None
+
+
+def count_events_of_club(club_id: int) -> int:
+    return sum(1 for event in EVENTS.values() if event["club_id"] == club_id)

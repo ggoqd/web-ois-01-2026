@@ -11,13 +11,55 @@ EVENTS = [
     {"id": 2, "title": "Турнир по шахматам", "club": "Шахматный клуб", "room": "Аудитория 311"}
 ]
 
+CLUBS = [
+    {
+        "id": 1,
+        "name": "IT-клуб",
+        "description": "Встречи про разработку, алгоритмы и инфраструктуру",
+        "leader": "Анна Кузнецова",
+        "members_count": 64
+    },
+    {
+        "id": 2,
+        "name": "Шахматный клуб",
+        "description": "Турниры, разбор партий и сеансы одновременной игры",
+        "leader": "Игорь Мельников",
+        "members_count": 28
+    },
+    {
+        "id": 3,
+        "name": "Клуб робототехники",
+        "description": "Сборка и программирование автономных роботов",
+        "leader": "Пётр Савельев",
+        "members_count": 17
+    },
+    {
+        "id": 4,
+        "name": "Фотоклуб «Плёнка»",
+        "description": "Прогулки с камерой, тёмная комната и разборы снимков",
+        "leader": "Мария Гусева",
+        "members_count": 12
+    }
+]
+
+ROOMS = [
+    {"id": 1, "name": "Аудитория 203", "building": "Учебный корпус №1", "capacity": 40},
+    {"id": 2, "name": "Аудитория 311", "building": "Учебный корпус №1", "capacity": 24},
+    {"id": 3, "name": "Коворкинг «Атриум»", "building": "Учебный корпус №2", "capacity": 60},
+    {"id": 4, "name": "Актовый зал", "building": "Учебный корпус №1", "capacity": 250},
+    {"id": 5, "name": "Лаборатория 105", "building": "Инженерный корпус", "capacity": 16}
+]
+
+
 @app.get("/api/health")
 def health():
-    return { "status": "ok" }
+    return {"status": "ok"}
+
 
 @app.get("/api/events")
 def list_events():
     return EVENTS
+
 
 @app.get("/api/events/{event_id}")
 def get_event(event_id: int):
@@ -25,3 +67,24 @@ def get_event(event_id: int):
         if event["id"] == event_id:
             return event
     raise HTTPException(status_code=404, detail="Мероприятие не найдено")
+
+
+@app.get("/api/clubs")
+def list_clubs():
+    return CLUBS
+
+
+@app.get("/api/clubs/{club_id}")
+def get_club(club_id: int):
+    for club in CLUBS:
+        if club["id"] == club_id:
+            return club
+    raise HTTPException(
+        status_code=404,
+        detail=f"Клуб с id={club_id} не найден. Список доступных клубов: GET /api/clubs"
+    )
+
+
+@app.get("/api/rooms")
+def list_rooms():
+    return ROOMS

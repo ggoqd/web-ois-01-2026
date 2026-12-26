@@ -46,22 +46,74 @@ def check_business_rules(data: dict, event_id: int | None = None) -> None:
             )
 
 
-@router.get("", response_model=EventPage, summary="Список мероприятий")
+@router.get(
+    "",
+    response_model=EventPage,
+    responses={
+        422: {
+            "model": ErrorResponse,
+            "description": "Ошибка валидации параметров: `q` короче 2 или длиннее 50 символов, "
+            "`page` < 1, `size` вне 1…100",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": "Поисковый запрос должен быть от 2 до 50 символов"
+                    }
+                }
+            },
+        }
+    },
+    summary="Список мероприятий",
+)
 def list_events(
-    club_id: Annotated[int | None, Query(description="Только мероприятия этого клуба")] = None,
-    date_from: Annotated[date | None, Query(description="Начиная с даты, включительно")] = None,
-    date_to: Annotated[date | None, Query(description="По дату, включительно")] = None,
-    page: Annotated[int, Query(ge=1, description="Номер страницы")] = 1,
-    size: Annotated[int, Query(ge=1, le=100, description="Мероприятий на странице")] = 20,
+    club_id: Annotated[
+        int | None,
+        Query(description="Только мероприятия этого клуба", examples=[1]),
+    ] = None,
+    room_id: Annotated[
+        int | None,
+        Query(description="Только мероприятия в этой аудитории", examples=[1]),
+    ] = None,
+    date_from: Annotated[
+        date | None,
+        Query(description="Начиная с даты, включительно", examples=["2026-11-01"]),
+    ] = None,
+    date_to: Annotated[
+        date | None,
+        Query(description="По дату, включительно", examples=["2026-11-30"]),
+    ] = None,
+    q: Annotated[
+        str | None,
+        Query(
+            min_length=2,
+            max_length=50,
+            description="Поиск по подстроке в названии без учёта регистра. "
+            "От 2 до 50 символов, короче — 422.",
+            examples=["шахмат"],
+        ),
+    ] = None,
+    page: Annotated[int, Query(ge=1, description="Номер страницы", examples=[1])] = 1,
+    size: Annotated[
+        int, Query(ge=1, le=100, description="Мероприятий на странице", examples=[20])
+    ] = 20,
 ):
-    """Мероприятия по возрастанию времени начала. Фильтры можно сочетать."""
+    """Мероприятия по возрастанию времени начала.
+
+    Фильтры складываются: `room_id=1&q=шахмат` вернёт только шахматы в аудитории 1.
+    `total` считает уже отфильтрованные мероприятия, поэтому по нему считается число страниц.
+    """
     events = sorted(storage.EVENTS.values(), key=lambda e: e["starts_at"])
     if club_id is not None:
         events = [e for e in events if e["club_id"] == club_id]
+    if room_id is not None:
+        events = [e for e in events if e["room_id"] == room_id]
     if date_from is not None:
         events = [e for e in events if e["starts_at"].date() >= date_from]
     if date_to is not None:
         events = [e for e in events if e["starts_at"].date() <= date_to]
+    if q is not None:
+        needle = q.strip().casefold()
+        events = [e for e in events if needle in e["title"].casefold()]
 
     start = (page - 1) * size
     return {"items": events[start : start + size], "total": len(events), "page": page, "size": size}

@@ -1,10 +1,11 @@
 from fastapi import FastAPI
 
-from app.routers import catalog, events, system
+from app.routers import catalog, events, registrations, system
 
 TAGS = [
     {"name": "Мероприятия", "description": "Афиша: создание, просмотр, изменение и удаление."},
     {"name": "Справочники", "description": "Клубы и аудитории."},
+    {"name": "Записи", "description": "Запись на мероприятие и её отмена."},
     {"name": "Служебное", "description": "Проверка, что сервис жив."},
 ]
 
@@ -18,3 +19,4 @@ app = FastAPI(
 app.include_router(system.router)
 app.include_router(catalog.router)
 app.include_router(events.router)
+app.include_router(registrations.router)

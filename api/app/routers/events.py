@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import SessionDep, violated_constraint
-from app.models import Club, Event, Room
+from app.models import Club, Event, Registration, Room
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
 
 router = APIRouter(prefix="/api/events", tags=["Мероприятия"])
@@ -19,12 +19,40 @@ CONFLICT = {409: {"model": ErrorResponse, "description": "Нарушено би�
 TOMSK = timezone(timedelta(hours=7))  # часовой пояс вуза: границы дат в фильтрах
 ACTIVE = ("pending", "published")     # статусы, при которых мероприятие держит аудиторию
 
+# Активные записи считаем один раз на весь запрос: join с этой подзапросной таблицей
+# вместо отдельного count для каждого мероприятия (это и есть N+1).
+_active_registrations = (
+    select(Registration.event_id, func.count().label("active"))
+    .where(Registration.status == "active")
+    .group_by(Registration.event_id)
+    .subquery()
+)
+_free_seats = (Event.capacity - func.coalesce(_active_registrations.c.active, 0)).label("free_seats")
+
+
+def events_with_free_seats():
+    return select(Event, _free_seats).outerjoin(
+        _active_registrations, _active_registrations.c.event_id == Event.id
+    )
+
+
+def to_event_read(event: Event, free_seats: int) -> EventRead:
+    data = {name: getattr(event, name) for name in EventRead.model_fields if name != "free_seats"}
+    return EventRead(**data, free_seats=free_seats)
+
 
 def get_event_or_404(session: Session, event_id: int) -> Event:
     event = session.get(Event, event_id)
     if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
     return event
+
+
+def get_event_read(session: Session, event_id: int) -> EventRead:
+    row = session.execute(events_with_free_seats().where(Event.id == event_id)).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
+    return to_event_read(*row)
 
 
 def check_business_rules(session: Session, data: dict, event_id: int | None = None) -> Club:
@@ -81,25 +109,31 @@ def list_events(
         page: Annotated[int, Query(ge=1, description="Номер страницы")] = 1,
         size: Annotated[int, Query(ge=1, le=100, description="Мероприятий на странице")] = 20,
 ):
-    query = select(Event).where(Event.status == "published")
+    """Афиша: только опубликованные мероприятия, с числом свободных мест в каждом."""
+    conditions = [Event.status == "published"]
     if club_id is not None:
-        query = query.where(Event.club_id == club_id)
+        conditions.append(Event.club_id == club_id)
     if date_from is not None:
-        query = query.where(Event.starts_at >= datetime.combine(date_from, time.min, TOMSK))
+        conditions.append(Event.starts_at >= datetime.combine(date_from, time.min, TOMSK))
     if date_to is not None:
         next_day = date_to + timedelta(days=1)
-        query = query.where(Event.starts_at < datetime.combine(next_day, time.min, TOMSK))
+        conditions.append(Event.starts_at < datetime.combine(next_day, time.min, TOMSK))
 
-    total = session.scalar(select(func.count()).select_from(query.subquery()))
-    items = session.scalars(
-        query.order_by(Event.starts_at, Event.id).offset((page - 1) * size).limit(size)
+    total = session.scalar(select(func.count()).select_from(Event).where(*conditions))
+    rows = session.execute(
+        events_with_free_seats()
+        .where(*conditions)
+        .order_by(Event.starts_at, Event.id)
+        .offset((page - 1) * size)
+        .limit(size)
     ).all()
+    items = [to_event_read(event, free) for event, free in rows]
     return {"items": items, "total": total, "page": page, "size": size}
 
 
 @router.get("/{event_id}", response_model=EventRead, responses=NOT_FOUND, summary="Одно мероприятие")
 def get_event(event_id: int, session: SessionDep):
-    return get_event_or_404(session, event_id)
+    return get_event_read(session, event_id)
 
 
 @router.post(
@@ -120,7 +154,7 @@ def create_event(payload: EventCreate, session: SessionDep):
     event = Event(**data, author=club.organizers[0])
     session.add(event)
     commit_or_409(session)
-    return event
+    return get_event_read(session, event.id)
 
 
 @router.patch(
@@ -143,7 +177,7 @@ def update_event(event_id: int, payload: EventUpdate, session: SessionDep):
     for name, value in checked.items():
         setattr(event, name, value)
     commit_or_409(session)
-    return event
+    return get_event_read(session, event.id)
 
 
 @router.delete(

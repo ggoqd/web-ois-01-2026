@@ -48,7 +48,10 @@ class EventUpdate(BaseModel):
 
 
 class EventRead(EventBase):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
+    free_seats: int = Field(description="Сколько мест осталось: лимит минус активные записи")
 
 
 class EventPage(BaseModel):

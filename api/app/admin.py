@@ -1,10 +1,11 @@
-import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
+import anyio
 from fastapi import FastAPI
-from sqladmin import Admin, ModelView, action
-from sqladmin.audit import LoggingAuditBackend
+from sqladmin import Admin, Flash, ModelView, action
+from sqladmin.audit import AuditBackend, AuditEntry
 from sqladmin.authentication import AuthenticationBackend, get_current_user_id
 from sqlalchemy import func, select
 from starlette.requests import Request
@@ -12,7 +13,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
-from app.models import AuthSession, Club, Event, Registration, Room, User
+from app.models import AuditLog, AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-not-a-secret")
@@ -26,9 +27,42 @@ STATUSES = [
 ]
 ROLES = [("student", "студент"), ("organizer", "организатор"), ("admin", "администратор")]
 
-audit_log = logging.getLogger("sqladmin.audit")
-audit_log.setLevel(logging.INFO)
-audit_log.addHandler(logging.StreamHandler())
+def jsonable(value):
+    """Приводит значения формы к тому, что сохранит jsonb (даты, Decimal и т.п.)."""
+    if isinstance(value, dict):
+        return {str(key): jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(item) for item in value]
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return value
+
+
+class DatabaseAuditBackend(AuditBackend):
+    """Журнал действий администратора в таблице audit_log.
+
+    Пишет вместе с текущим `user_id` из сессии админки, поэтому видно, кто и что
+    менял. Сессия БД синхронная, поэтому запись уводим в поток.
+    """
+
+    async def log(self, entry: AuditEntry, request: Request) -> None:
+        row = AuditLog(
+            user_id=get_current_user_id(request),
+            action=entry.action,
+            identity=entry.identity,
+            object_id=entry.pk,
+            changes=jsonable(entry.changes) if entry.changes is not None else None,
+            created_at=entry.timestamp,
+        )
+        await anyio.to_thread.run_sync(self._save, row)
+
+    @staticmethod
+    def _save(row: AuditLog) -> None:
+        with SessionLocal() as session:
+            session.add(row)
+            session.commit()
 
 
 class AdminAuth(AuthenticationBackend):
@@ -110,16 +144,43 @@ class EventAdmin(ModelView, model=Event):
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
+        changed: list[AuditEntry] = []
+        without_reason: list[str] = []
+
         with SessionLocal() as session:
             for pk in pks:
                 event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
-                    event.status = new_status
-                    audit_log.info(
-                        "audit action=%s identity=event pk=%s user_id=%s",
-                        new_status, pk, get_current_user_id(request),
+                if event is None or event.status != "pending":
+                    continue
+                # Отклонить без причины нельзя: мероприятие остаётся на модерации.
+                if new_status == "rejected" and not (event.reject_reason or "").strip():
+                    without_reason.append(event.title)
+                    continue
+                event.status = new_status
+                changed.append(
+                    AuditEntry(
+                        action=new_status,
+                        identity=self.identity,
+                        pk=str(event.id),
+                        changes={
+                            "title": event.title,
+                            "status": new_status,
+                            "reject_reason": event.reject_reason,
+                        },
                     )
+                )
             session.commit()
+
+        for entry in changed:
+            await self._admin_ref.audit_backend.log(entry, request)
+
+        if without_reason:
+            Flash.error(
+                request,
+                "Без причины отклонения нельзя — остались на модерации: "
+                + ", ".join(f"«{title}»" for title in without_reason)
+                + ". Заполните «Причину отклонения» и повторите.",
+            )
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
@@ -169,14 +230,45 @@ class RegistrationAdmin(ModelView, model=Registration):
     column_list = [Registration.id, Registration.event, Registration.user, Registration.status, Registration.created_at]
 
 
+class AuditLogAdmin(ModelView, model=AuditLog):
+    name = "Запись журнала"
+    name_plural = "Журнал"
+    icon = "fa-solid fa-clipboard-list"
+    can_create = False
+    can_edit = False
+    can_delete = False
+    column_list = [
+        AuditLog.created_at,
+        AuditLog.user_id,
+        AuditLog.action,
+        AuditLog.identity,
+        AuditLog.object_id,
+        AuditLog.changes,
+    ]
+    column_sortable_list = [AuditLog.created_at, AuditLog.action, AuditLog.identity]
+    column_default_sort = [(AuditLog.created_at, True)]  # новые сверху
+    column_formatters = {
+        AuditLog.created_at: lambda row, _: row.created_at.astimezone(TOMSK).strftime("%d.%m.%Y %H:%M:%S"),
+        AuditLog.changes: lambda row, _: ", ".join(f"{k}={v}" for k, v in (row.changes or {}).items()),
+    }
+    column_labels = {
+        AuditLog.created_at: "Когда",
+        AuditLog.user_id: "Администратор",
+        AuditLog.action: "Действие",
+        AuditLog.identity: "Раздел",
+        AuditLog.object_id: "Объект",
+        AuditLog.changes: "Изменения",
+    }
+
+
 def setup_admin(app: FastAPI) -> Admin:
     admin = Admin(
         app,
         engine,
         title="WEB-ОИС: администрирование",
         authentication_backend=AdminAuth(secret_key=SECRET_KEY),
-        audit_backend=LoggingAuditBackend(),
+        audit_backend=DatabaseAuditBackend(),
     )
-    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin):
+    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin, AuditLogAdmin):
         admin.add_view(view)
     return admin

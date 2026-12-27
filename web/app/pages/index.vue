@@ -2,18 +2,37 @@
 import type { Club, EventPage } from '~/types/api'
 
 const PAGE_SIZE = 6
+const TOMSK_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tomsk' })
 
 const route = useRoute()
 const config = useRuntimeConfig()
 
+// «Сегодня» считаем по Томску и один раз за загрузку страницы. Если считать отдельно
+// на сервере и в браузере, у границы суток даты разойдутся и гидратация поругается.
+const today = useState('tomsk-today', () => TOMSK_DATE.format(new Date()))
+
+function plusDays(isoDate: string, days: number): string {
+  const [year, month, day] = isoDate.split('-').map(Number)
+  return new Date(Date.UTC(year!, month! - 1, day! + days)).toISOString().slice(0, 10)
+}
+
 const clubId = computed(() => Number(route.query.club) || undefined)
 const page = computed(() => Math.max(1, Number(route.query.page) || 1))
+const nearWeek = computed(() => route.query.days === '7')
 
 const { data: clubs } = await useFetch<Club[]>('/api/clubs')
 
-const { data: afisha, error } = await useFetch<EventPage>('/api/events', {
-  query: { club_id: clubId, page, size: PAGE_SIZE },
+const query = computed(() => {
+  const params: Record<string, string | number> = { page: page.value, size: PAGE_SIZE }
+  if (clubId.value) params.club_id = clubId.value
+  if (nearWeek.value) {
+    params.date_from = today.value
+    params.date_to = plusDays(today.value, 7)
+  }
+  return params
 })
+
+const { data: afisha, error } = await useFetch<EventPage>('/api/events', { query })
 
 if (error.value) {
   throw createError({ status: 502, statusText: 'Bad Gateway', message: 'Не удалось загрузить афишу', fatal: true })
@@ -21,9 +40,10 @@ if (error.value) {
 
 const pages = computed(() => Math.ceil((afisha.value?.total ?? 0) / PAGE_SIZE))
 
-function afishaLink(club?: number, toPage = 1) {
+function afishaLink(club?: number, toPage = 1, days = nearWeek.value) {
   const query: Record<string, string> = {}
   if (club) query.club = String(club)
+  if (days) query.days = '7'
   if (toPage > 1) query.page = String(toPage)
   return { path: '/', query }
 }
@@ -59,7 +79,18 @@ useSeoMeta({
       </NuxtLink>
     </nav>
 
-    <p v-if="!afisha?.items.length" class="empty">Здесь пока пусто — загляните позже.</p>
+    <nav class="filters toggle" aria-label="Даты">
+      <NuxtLink :to="afishaLink(clubId, 1, false)" class="chip" :class="{ 'chip--active': !nearWeek }">
+        Все даты
+      </NuxtLink>
+      <NuxtLink :to="afishaLink(clubId, 1, true)" class="chip" :class="{ 'chip--active': nearWeek }">
+        Ближайшие 7 дней
+      </NuxtLink>
+    </nav>
+
+    <p v-if="!afisha?.items.length" class="empty">
+      {{ nearWeek ? 'На ближайшие 7 дней ничего не запланировано.' : 'Здесь пока пусто — загляните позже.' }}
+    </p>
 
     <div v-else class="grid">
       <EventCard v-for="event in afisha.items" :key="event.id" :event="event" />

@@ -4,7 +4,7 @@ import type { User } from '~/types/api'
 const route = useRoute()
 const user = useUser()
 
-const email = ref('')
+const email = ref(String(route.query.email ?? ''))
 const password = ref('')
 const error = ref('')
 const pending = ref(false)
@@ -48,5 +48,9 @@ useSeoMeta({ title: 'Вход', robots: 'noindex' })
     </label>
     <p v-if="error" class="form__error" role="alert">{{ error }}</p>
     <button class="button" :disabled="pending">{{ pending ? 'Входим…' : 'Войти' }}</button>
+    <p class="form__hint">
+      Нет аккаунта?
+      <NuxtLink :to="{ path: '/register', query: { next } }">Зарегистрироваться</NuxtLink>
+    </p>
   </form>
 </template>

@@ -12,6 +12,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
+from app.live import notify_seats
 from app.models import AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 
@@ -108,13 +109,17 @@ class EventAdmin(ModelView, model=Event):
         Event.reject_reason: "Причина отклонения",
     }
 
-    async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
+    async def _set_status(
+        self, request: Request, new_status: str, from_statuses: tuple[str, ...] = ("pending",)
+    ) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
         with SessionLocal() as session:
             for pk in pks:
                 event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
+                if event is not None and event.status in from_statuses:
                     event.status = new_status
+                    session.flush()
+                    notify_seats(session, event.id)
                     audit_log.info(
                         "audit action=%s identity=event pk=%s user_id=%s",
                         new_status, pk, get_current_user_id(request),
@@ -129,6 +134,10 @@ class EventAdmin(ModelView, model=Event):
     @action(name="reject", label="Отклонить", confirmation_message="Отклонить выбранные мероприятия?")
     async def reject(self, request: Request) -> RedirectResponse:
         return await self._set_status(request, "rejected")
+
+    @action(name="cancel", label="Отменить", confirmation_message="Отменить выбранные мероприятия?")
+    async def cancel(self, request: Request) -> RedirectResponse:
+        return await self._set_status(request, "cancelled", from_statuses=("pending", "published"))
 
 
 class ClubAdmin(ModelView, model=Club):

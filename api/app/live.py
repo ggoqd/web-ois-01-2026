@@ -16,15 +16,32 @@ logger= logging.getLogger("app.live")
 LISTEN_DSN = make_url(DATABASE_URL).set(drivername="postgresql").render_as_string(hide_password=False)
 
 def notify_seats(session: Session, event_id: int) -> None:
-    free = session.scalar(select(FREE_SEATS).where(Event.id == event_id))
-    payload = json.dumps({"event_id": event_id, "free_seats": free})
+    """Ставит уведомление в очередь текущей транзакции: уйдёт только вместе с commit.
+
+    Статус — часть сообщения: страница по нему прячет кнопку записи, если мероприятие
+    отменили или отклонили. У неопубликованного места не показываем вовсе.
+    """
+    event = session.execute(
+        select(Event.status, FREE_SEATS).where(Event.id == event_id)
+    ).first()
+    if event is None:
+        return
+    status, free = event
+    payload = json.dumps({
+        "event_id": event_id,
+        "free_seats": free if status == "published" else 0,
+        "status": status,
+    })
     session.execute(select(func.pg_notify(CHANNEL, payload)))
 
 def seats_snapshot(session: Session) -> list[dict]:
     rows = session.execute(
-        select(Event.id, FREE_SEATS).where(Event.status == "published", Event.starts_at > func.now())
+        select(Event.id, FREE_SEATS, Event.status).where(Event.starts_at > func.now())
     ).all()
-    return [{"event_id": event_id, "free_seats": free} for event_id, free in rows]
+    return [
+        {"event_id": event_id, "free_seats": free if status == "published" else 0, "status": status}
+        for event_id, free, status in rows
+    ]
 
 @dataclass(eq=False)
 class Subscription:
@@ -71,3 +88,53 @@ class SeatsHub:
                 await asyncio.sleep(2)
 
 hub = SeatsHub()
+
+@dataclass(eq=False)
+class Viewer:
+    queue: asyncio.Queue[str] = field(default_factory=lambda: asyncio.Queue(maxsize=100))
+
+
+class ViewersHub:
+    """Кто сейчас смотрит мероприятие. Счётчики живут в памяти процесса.
+
+    В отличие от мест, это не данные из базы: их не с чем сверить, поэтому при нескольких
+    процессах API каждый считает только своих зрителей (см. docs/hw-08.md).
+    """
+
+    def __init__(self) -> None:
+        self._watchers: dict[int, set[Viewer]] = {}
+        self._counts: dict[int, int] = {}
+
+    def count(self, event_id: int) -> int:
+        return self._counts.get(event_id, 0)
+
+    def watch(self, event_id: int) -> Viewer:
+        viewer = Viewer()
+        self._watchers.setdefault(event_id, set()).add(viewer)
+        self._counts[event_id] = self.count(event_id) + 1
+        self._tell(event_id)
+        return viewer
+
+    def leave(self, event_id: int, viewer: Viewer) -> None:
+        watchers = self._watchers.get(event_id)
+        if watchers is None or viewer not in watchers:
+            return
+        watchers.discard(viewer)
+        left = self.count(event_id) - 1
+        if left > 0:
+            self._counts[event_id] = left
+        else:
+            self._counts.pop(event_id, None)
+            self._watchers.pop(event_id, None)
+        self._tell(event_id)
+
+    def _tell(self, event_id: int) -> None:
+        payload = json.dumps({"event_id": event_id, "viewers": self.count(event_id)})
+        for viewer in list(self._watchers.get(event_id, ())):
+            try:
+                viewer.queue.put_nowait(payload)
+            except asyncio.QueueFull:
+                self._watchers[event_id].discard(viewer)
+
+
+viewers = ViewersHub()

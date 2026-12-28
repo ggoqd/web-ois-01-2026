@@ -19,3 +19,7 @@ export function seatsLabel(free: number): string {
   const word = { one: 'место', few: 'места', many: 'мест', other: 'места' }[plural.select(free)] ?? 'мест'
   return `осталось ${free} ${word}`
 }
+
+export function formatDateTime(iso: string): string {
+  return `${formatDate(iso)}, ${hourMinute.format(new Date(iso))}`
+}

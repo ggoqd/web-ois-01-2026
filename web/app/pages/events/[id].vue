@@ -22,6 +22,10 @@ const STATUS: Record<string, string> = {
   cancelled: 'Отменено',
 }
 
+// Статус приходит и потоком: если мероприятие отменили или отклонили, кнопка записи исчезает.
+const status = useLiveStatus(() => ({ id: Number(route.params.id), status: event.value?.status ?? 'published' }))
+const open = computed(() => status.value === 'published')
+
 const when = computed(() =>
     event.value ? `${formatDate(event.value.starts_at)}, ${formatTimeRange(event.value.starts_at, event.value.ends_at)}` : '',
 )
@@ -63,6 +67,10 @@ useSeoMeta({
 
     <p class="event__description">{{ event.description }}</p>
 
-    <RegisterButton v-if="event.status === 'published'" :event="event" @changed="refresh()" />
+    <ViewersCount :event-id="event.id" />
+
+    <p v-if="!open && STATUS[status]" class="badge">{{ STATUS[status] }}</p>
+
+    <RegisterButton v-if="open" :event="event" @changed="refresh()" />
   </article>
 </template>

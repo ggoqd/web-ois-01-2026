@@ -116,3 +116,10 @@ a.button { display: inline-block; text-decoration: none; }
   display: inline-block; margin: 0 0 16px; padding: 4px 12px; border-radius: 999px;
   background: #fdeee6; color: var(--warn); font-weight: 600;
 }
+
+/* Реальное время */
+.live { font-size: 0.875rem; color: #8fa8bc; }
+.live--open { color: #7fd8a5; }
+.live--connecting { color: #f0c274; }
+
+.viewers { margin: 0 0 16px; color: var(--muted); }

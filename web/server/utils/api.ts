@@ -38,3 +38,48 @@ export function idParam(event: H3Event, name = 'id'): string {
     return value
 }
 
+
+/**
+ * Поток SSE из API. Отдельный обработчик, потому что штатный прокси (routeRules `/api/**`)
+ * не замечает, что браузер закрыл вкладку: соединение с API остаётся открытым,
+ * и счётчик зрителей не уменьшается. Здесь при закрытии ответа рвём и запрос к API.
+ */
+export async function relayLiveStream(event: H3Event, path: string): Promise<string | void> {
+    const { apiInternalUrl } = useRuntimeConfig(event)
+    // отвечаем потоком в любом случае: на 502 EventSource сдаётся навсегда,
+    // а пустой поток с retry он переподключит сам
+    setResponseStatus(event, 200)
+    setHeader(event, 'content-type', 'text/event-stream; charset=utf-8')
+    setHeader(event, 'cache-control', 'no-cache, no-transform')
+
+    const abort = new AbortController()
+    event.node.res.on('close', () => abort.abort())
+    // после ухода браузера запись в сокет ругается EPIPE: это не ошибка сервера
+    event.node.res.on('error', () => abort.abort())
+
+    const upstream = await fetch(`${apiInternalUrl}${path}`, {
+        headers: { accept: 'text/event-stream' },
+        signal: abort.signal,
+    }).catch(() => null)
+
+    if (!upstream?.body) {
+        return 'retry: 3000\n\n'
+    }
+
+    event.node.res.flushHeaders()
+
+    const reader = upstream.body.getReader()
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (event.node.res.destroyed || event.node.res.writableEnded) break
+            event.node.res.write(value)
+        }
+    } catch {
+        // вкладку закрыли или API пропал — для потока это обычное завершение
+    } finally {
+        reader.cancel().catch(() => {})
+        if (!event.node.res.destroyed) event.node.res.end()
+    }
+}

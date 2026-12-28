@@ -5,6 +5,6 @@
     <NuxtPage />
   </main>
   <footer class="footer">
-    <div class="container">WEB-ОИС · учебный проект ТГУ</div>
+    <div class="container">WEB-ОИС · учебный проект ТюмГУ</div>
   </footer>
 </template>

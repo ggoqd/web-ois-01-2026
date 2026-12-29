@@ -1,15 +1,14 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, status, HTTPException, Response, Request
-from sqlalchemy import select, func, delete
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete
 
 from app.auth import CurrentUser
+from app.deps import UserServiceDep
 from app.schemas import ErrorResponse, UserRead, RegisterRequest, LoginRequest
-from app.db import SessionDep, violated_constraint
-from app.models import User, AuthSession
+from app.db import SessionDep
+from app.models import AuthSession
 from app.security import (
-    hash_password,
     verify_password,
     new_session_token,
     token_digest,
@@ -27,21 +26,8 @@ UNAUTHORIZED = {401: {"model": ErrorResponse, "description": "Не выполн�
     responses={409: {"model": ErrorResponse, "description": "Email уже зарегистрирован"}},
     summary="Регистрация студента",
 )
-def register(payload: RegisterRequest, session: SessionDep):
-    user = User(
-        email=payload.email,
-        full_name=payload.full_name,
-        password_hash=hash_password(payload.password),
-    )
-    session.add(user)
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        session.rollback()
-        if violated_constraint(exc) == "users_email_key":
-            raise HTTPException(status.HTTP_409_CONFLICT, "Этот email уже зарегистрирован") from exc
-        raise
-    return user
+def register(payload: RegisterRequest, service: UserServiceDep):
+    return service.register(payload.email, payload.full_name, payload.password)
 
 @router.post(
     "/login",
@@ -49,10 +35,8 @@ def register(payload: RegisterRequest, session: SessionDep):
     responses={401: {"model": ErrorResponse, "description": "Неверный логин или пароль"}},
     summary="Вход",
 )
-def login(payload: LoginRequest, response: Response, session: SessionDep):
-    user = session.scalars(
-        select(User).where(func.lower(User.email) == payload.email.strip().lower())
-    ).first()
+def login(payload: LoginRequest, response: Response, session: SessionDep, service: UserServiceDep):
+    user = service.by_email(payload.email)
     if not verify_password(user.password_hash if user else None, payload.password):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный email или пароль")
     if not user.is_active:

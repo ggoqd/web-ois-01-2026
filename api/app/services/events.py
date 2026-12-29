@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pydantic import ValidationError
 
 from app.auth import can_manage, ensure_can_manage
+from app.clock import Clock, utcnow
 from app.errors import NotFound, Conflict, Invalid
 from app.models import Event, User, Club
 from app.schemas import EventCreate
@@ -12,10 +13,12 @@ from app.uow import UnitOfWork
 logger = logging.getLogger("app.events")
 
 TOMSK = timezone(timedelta(hours=7))
+MODERATION = ("published", "rejected")
 
 class EventService:
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: UnitOfWork, clock: Clock = utcnow) -> None:
         self.uow = uow
+        self.clock = clock
 
     def list_published(
             self, *, club_id: int | None, date_from: date | None, date_to: date | None, page: int, size: int
@@ -81,6 +84,25 @@ class EventService:
         event = self._get_managed(user, event_id)
         self.uow.events.delete(event)
         self.uow.commit()
+
+    def moderate(self, event_id: int, new_status: str) -> Event:
+        """Перевод мероприятия из «на модерации» в «опубликовано» или «отклонено»."""
+        if new_status not in MODERATION:
+            raise Invalid(f"Модерировать можно только в {', '.join(MODERATION)}, а не в {new_status!r}")
+
+        event = self.uow.events.get(event_id)
+        if event is None:
+            raise NotFound("Мероприятие не найдено")
+        if event.status != "pending":
+            raise Conflict(f"Мероприятие уже в статусе «{event.status}», модерация не нужна")
+        if new_status == "published" and event.starts_at <= self.clock():
+            raise Conflict("Нельзя опубликовать мероприятие, которое уже началось")
+
+        event.status = new_status
+        self.uow.commit()
+        logger.info("Модерация: мероприятие %s → %s", event_id, new_status,
+                    extra={"action": "moderated", "event_id": event_id, "status": new_status})
+        return event
 
     def _get_managed(self, user: User, event_id: int) -> Event:
         event = self.uow.events.get(event_id)

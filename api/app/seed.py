@@ -2,6 +2,7 @@ from datetime import datetime, time, timedelta, timezone
 
 from sqlalchemy import select
 
+from app.clock import utcnow
 from app.db import SessionLocal
 from app.models import Club, Event, Registration, Room, User
 from app.security import hash_password
@@ -11,11 +12,10 @@ TOMSK = timezone(timedelta(hours=7))
 DEMO_PASSWORD = "webois-demo"
 
 
-TODAY = datetime.now(TOMSK).date()
-
-
 def in_days(days: int, hour: int, minute: int = 0) -> datetime:
-    return datetime.combine(TODAY + timedelta(days=days), time(hour, minute), TOMSK)
+    """Дата считается от текущего момента, а не от момента импорта модуля."""
+    today = utcnow().astimezone(TOMSK).date()
+    return datetime.combine(today + timedelta(days=days), time(hour, minute), TOMSK)
 
 
 def main() -> None:

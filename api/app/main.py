@@ -6,12 +6,12 @@ from fastapi.responses import JSONResponse
 
 from app.live import hub
 from app.logs import RequestLogMiddleware, setup_logging
-from app.routers import auth, registrations, catalog, events, me, system, live
+from app.routers import admin, auth, catalog, events, live, me, registrations, system
 from app.admin import setup_admin
 from app.settings import settings
 from app.errors import Conflict, DomainError, Forbidden, Invalid, NotFound
 from app.notifier import LogNotifier
-from app.outbox import run_outbox
+from app.outbox import run_cleanup, run_outbox
 
 setup_logging(settings)
 
@@ -28,6 +28,7 @@ TAGS = [
     {"name": "Вход", "description": "Регистрация, вход и выход. Сессия хранится в cookie `session`."},
     {"name": "Реальное время", "description": "Потоки Server-Sent Events."},
     {"name": "Справочники", "description": "Клубы и аудитории."},
+    {"name": "Администрирование", "description": "Служебное состояние системы."},
     {"name": "Служебное", "description": "Проверка, что сервис жив."},
 ]
 
@@ -37,7 +38,11 @@ async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    tasks = [asyncio.create_task(hub.listen()), asyncio.create_task(run_outbox(LogNotifier()))]
+    tasks = [
+        asyncio.create_task(hub.listen()),
+        asyncio.create_task(run_outbox(LogNotifier())),
+        asyncio.create_task(run_cleanup()),
+    ]
     yield
     for task in tasks:
         task.cancel()
@@ -46,7 +51,7 @@ app = FastAPI(
     lifespan=lifespan,
     title="WEB-ОИС API",
     description="API студенческой афиши мероприятий. Бизнес-правила BR-1…BR-11 — в docs/tz.md.",
-    version="0.7.0",
+    version="0.8.0",
     openapi_tags=TAGS,
 )
 
@@ -62,5 +67,6 @@ app.include_router(auth.router)
 app.include_router(registrations.router)
 app.include_router(me.router)
 app.include_router(live.router)
+app.include_router(admin.router)
 
 setup_admin(app)

@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -9,8 +10,10 @@ from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
 
 from app.db import engine, get_session
+from app.logs import setup_logging
 from app.main import app
 from app.security import hash_password
+from app.settings import Settings, settings
 from app.models import User, Club, Event, Room
 
 TEST_DB = make_url(engine.url)
@@ -19,6 +22,15 @@ if not TEST_DB.database.endswith("_test"):
     raise RuntimeError(f"База {TEST_DB.database!r} - не тестовая, тесты её сотрут. Запускаем через make test")
 
 PASSWORD = "test-password-123"
+
+
+class _Collector(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
 PASSWORD_HASH = hash_password(PASSWORD)
 
 @pytest.fixture(scope="session", autouse=True)
@@ -101,3 +113,35 @@ def make_event(session, world):
         return event
 
     return make
+
+@pytest.fixture
+def broken_endpoint():
+    """Клиент, который не пробрасывает исключения наружу, и эндпоинт, который всегда падает.
+
+    raise_server_exceptions=False нужен, чтобы TestClient отдал ответ 500, а не уронил тест.
+    """
+    path = "/api/_test/broken"
+
+    async def broken():
+        raise RuntimeError("тестовая поломка")
+
+    app.add_api_route(path, broken, methods=["GET"], include_in_schema=False)
+    client = TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+    yield client
+    app.router.routes = [route for route in app.router.routes if getattr(route, "path", None) != path]
+
+
+@pytest.fixture
+def json_logs():
+    """Включает JSON-формат и собирает строки, которые он выдал бы в stdout.
+
+    Вместо перехвата stdout — свой обработчик с тем же форматтером: видно ровно то,
+    что уйдёт в систему сбора логов.
+    """
+    setup_logging(Settings(log_format="json", log_level="INFO"))
+    collector = _Collector()
+    collector.setFormatter(logging.getLogger().handlers[0].formatter)
+    logging.getLogger().addHandler(collector)
+    yield collector.lines
+    logging.getLogger().removeHandler(collector)
+    setup_logging(settings)

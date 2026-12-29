@@ -88,5 +88,10 @@ class RequestLogMiddleware:
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception:
+            # ошибку логирует обработчик из main.py, а он работает уже после сброса ContextVar:
+            # номер запроса оставляем в scope, чтобы его можно было найти в логе и в ответе
+            scope.setdefault("state", {})["request_id"] = request_id
+            raise
         finally:
             request_id_var.reset(token)

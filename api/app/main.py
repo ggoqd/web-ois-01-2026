@@ -10,6 +10,8 @@ from app.routers import auth, registrations, catalog, events, me, system, live
 from app.admin import setup_admin
 from app.settings import settings
 from app.errors import Conflict, DomainError, Forbidden, Invalid, NotFound
+from app.notifier import LogNotifier
+from app.outbox import run_outbox
 
 setup_logging(settings)
 
@@ -35,9 +37,10 @@ async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    listener = asyncio.create_task(hub.listen())
+    tasks = [asyncio.create_task(hub.listen()), asyncio.create_task(run_outbox(LogNotifier()))]
     yield
-    listener.cancel()
+    for task in tasks:
+        task.cancel()
 
 app = FastAPI(
     lifespan=lifespan,

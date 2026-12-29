@@ -152,6 +152,19 @@ class AuthSession(Base):
 
     user: Mapped[User] = relationship()
 
+class OutboxMessage(Base):
+    __tablename__ = "outbox"
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    kind: Mapped[str]
+    recipient: Mapped[str]
+    subject: Mapped[str]
+    body: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_error: Mapped[str | None]
+    sent_at: Mapped[datetime | None]
+
 FREE_SEATS = Event.capacity - (
     select(func.count())
     .where(Registration.event_id == Event.id, Registration.status == "active")

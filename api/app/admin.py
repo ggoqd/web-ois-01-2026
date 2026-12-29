@@ -12,7 +12,7 @@ from wtforms import SelectField
 
 from app.db import SessionLocal, engine
 from app.errors import DomainError
-from app.models import AuthSession, Club, Event, Registration, Room, User
+from app.models import AuthSession, Club, Event, OutboxMessage, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 from app.services.events import EventService
 from app.settings import settings
@@ -21,12 +21,6 @@ from app.uow import UnitOfWork
 SECRET_KEY = settings.secret_key
 
 TOMSK = timezone(timedelta(hours=7))
-STATUSES = [
-    ("pending", "на модерации"),
-    ("published", "опубликовано"),
-    ("rejected", "отклонено"),
-    ("cancelled", "отменено"),
-]
 ROLES = [("student", "студент"), ("organizer", "организатор"), ("admin", "администратор")]
 
 audit_log = logging.getLogger("sqladmin.audit")
@@ -90,10 +84,10 @@ class EventAdmin(ModelView, model=Event):
     column_searchable_list = [Event.title]
     column_sortable_list = [Event.id, Event.starts_at, Event.status]
     column_default_sort = [(Event.starts_at, False)]
-    form_excluded_columns = [Event.created_at]
-    form_overrides = {"status": SelectField}
+    # Статус меняется только кнопками «Опубликовать»/«Отклонить» и отменой через сервис:
+    # поле в форме обходило бы и модерацию, и BR-11.
+    form_excluded_columns = [Event.created_at, Event.status]
     form_args = {
-        "status": {"choices": STATUSES},
         "starts_at": {"display_timezone": TOMSK},
         "ends_at": {"display_timezone": TOMSK},
     }
@@ -120,6 +114,24 @@ class EventAdmin(ModelView, model=Event):
         }
         with SessionLocal() as session:
             EventService(UnitOfWork(session)).check_rules(fields, event_id=None if is_created else model.id)
+
+        if not is_created:
+            # Запись сделает сам sqladmin, мимо UnitOfWork. Запоминаем было/стало, чтобы после
+            # сохранения отдать разницу сервису — иначе перенос в админке проходит без писем.
+            request.state.event_before = {
+                "starts_at": model.starts_at, "ends_at": model.ends_at, "capacity": model.capacity,
+            }
+            request.state.event_after = {
+                "starts_at": data["starts_at"], "ends_at": data["ends_at"], "capacity": data["capacity"],
+            }
+
+    async def after_model_change(self, data: dict, model: Event, is_created: bool, request: Request) -> None:
+        before = getattr(request.state, "event_before", None)
+        after = getattr(request.state, "event_after", None)
+        if before is None or after is None:
+            return
+        with SessionLocal() as session:
+            EventService(UnitOfWork(session)).report_changes(model.id, before, after)
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         """Массовое действие: каждое мероприятие проводим через сервис, отказы собираем."""
@@ -190,6 +202,15 @@ class RegistrationAdmin(ModelView, model=Registration):
     can_edit = False
     column_list = [Registration.id, Registration.event, Registration.user, Registration.status, Registration.created_at]
 
+class OutboxAdmin(ModelView, model=OutboxMessage):
+    name = "Исходящее"
+    name_plural = "Исходящие"
+    icon = "fa-solid fa-envelope"
+    can_create = False
+    can_edit = False
+    column_list = [OutboxMessage.id, OutboxMessage.recipient, OutboxMessage.subject,
+                   OutboxMessage.attempts, OutboxMessage.sent_at, OutboxMessage.last_error]
+    column_default_sort = [(OutboxMessage.id, True)]
 
 def setup_admin(app: FastAPI) -> Admin:
     admin = Admin(

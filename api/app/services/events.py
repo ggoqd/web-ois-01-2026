@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from app.auth import can_manage, ensure_can_manage
 from app.clock import Clock, utcnow
+from app.domain_events import EventCancelled, EventRescheduled, SeatsChanged
 from app.errors import NotFound, Conflict, Invalid
 from app.models import Event, User, Club
 from app.schemas import EventCreate
@@ -75,15 +76,46 @@ class EventService:
         except ValidationError as exc:
             raise Invalid(exc.errors(include_url=False, include_context=False, include_input=False)) from exc
         self.check_rules(checked, event_id=event_id)
+        before = _snapshot(event)
         for name, value in checked.items():
             setattr(event, name, value)
+        self.record_changes(event_id, before, _snapshot(event))
         self.uow.commit()
         return self.uow.events.get_for_read(event_id)
+
+    def record_changes(self, event_id: int, before: dict, after: dict) -> None:
+        """Что изменилось — в доменные события. Коммитит тот, кто вызвал."""
+        if (before["starts_at"], before["ends_at"]) != (after["starts_at"], after["ends_at"]):
+            self.uow.record(EventRescheduled(event_id, after["starts_at"], after["ends_at"]))
+        if before["capacity"] != after["capacity"]:
+            self.uow.record(SeatsChanged(event_id))
+
+    def report_changes(self, event_id: int, before: dict, after: dict) -> None:
+        """Для тех, кто сохраняет мероприятие сам (админка): сравнить было/стало и разослать письма."""
+        self.record_changes(event_id, before, after)
+        self.uow.commit()
 
     def delete(self, user: User, event_id: int) -> None:
         event = self._get_managed(user, event_id)
         self.uow.events.delete(event)
         self.uow.commit()
+
+    def cancel(self, user: User, event_id: int) -> Event:
+        """Отмена организатором: только не начавшееся и ещё не отменённое/отклонённое."""
+        event = self._get_managed(user, event_id)
+        if event.status == "cancelled":
+            raise Conflict("Мероприятие уже отменено")
+        if event.status not in ("pending", "published"):
+            raise Conflict(f"Мероприятие в статусе «{event.status}» отменить нельзя")
+        if event.starts_at <= self.clock():
+            raise Conflict("Мероприятие уже началось — отменить нельзя")
+
+        event.status = "cancelled"
+        self.uow.record(EventCancelled(event_id))
+        self.uow.commit()
+        logger.info("Мероприятие %s отменено, клуб %s, пользователь %s", event_id, event.club_id, user.id,
+                    extra={"action": "event_cancelled", "event_id": event_id, "user_id": user.id})
+        return self.uow.events.get_for_read(event_id)
 
     def moderate(self, event_id: int, new_status: str) -> Event:
         """Перевод мероприятия из «на модерации» в «опубликовано» или «отклонено»."""
@@ -110,3 +142,7 @@ class EventService:
             raise NotFound("Мероприятие не найдено")
         ensure_can_manage(user, event.club)
         return event
+
+
+def _snapshot(event: Event) -> dict:
+    return {"starts_at": event.starts_at, "ends_at": event.ends_at, "capacity": event.capacity}

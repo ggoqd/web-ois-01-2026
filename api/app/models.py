@@ -108,6 +108,7 @@ class Event(Base):
     reject_reason: Mapped[str | None]
     cover_url: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    no_seats_notified_at: Mapped[datetime | None]
 
     club: Mapped[Club] = relationship()
     room: Mapped[Room] = relationship()
@@ -163,7 +164,7 @@ class OutboxMessage(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     last_error: Mapped[str | None]
-    sent_at: Mapped[datetime | None]
+    sent_at: Mapped[datetime | None] = mapped_column(index=True)
 
 FREE_SEATS = Event.capacity - (
     select(func.count())

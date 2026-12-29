@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
-from sqladmin import Admin, ModelView, action
+from sqladmin import Admin, Flash, ModelView, action
 from sqladmin.audit import LoggingAuditBackend
 from sqladmin.authentication import AuthenticationBackend, get_current_user_id
 from sqlalchemy import func, select
@@ -11,6 +11,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
+from app.errors import DomainError
 from app.models import AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 from app.services.events import EventService
@@ -121,17 +122,26 @@ class EventAdmin(ModelView, model=Event):
             EventService(UnitOfWork(session)).check_rules(fields, event_id=None if is_created else model.id)
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
+        """Массовое действие: каждое мероприятие проводим через сервис, отказы собираем."""
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
-        with SessionLocal() as session:
-            for pk in pks:
-                event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
-                    event.status = new_status
-                    audit_log.info(
-                        "audit action=%s identity=event pk=%s user_id=%s",
-                        new_status, pk, get_current_user_id(request),
-                    )
-            session.commit()
+        published, refused = [], []
+        for pk in pks:
+            with SessionLocal() as session:
+                try:
+                    EventService(UnitOfWork(session)).moderate(int(pk), new_status)
+                except DomainError as exc:
+                    refused.append(f"№{pk}: {exc.detail}")
+                    continue
+            audit_log.info(
+                "audit action=%s identity=event pk=%s user_id=%s",
+                new_status, pk, get_current_user_id(request),
+            )
+            published.append(f"№{pk}")
+
+        if published:
+            Flash.success(request, f"Новый статус «{new_status}»: {', '.join(published)}")
+        if refused:
+            Flash.error(request, "; ".join(refused), title="Не удалось")
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
